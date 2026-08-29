@@ -67,14 +67,33 @@ function handleOtp() {
   };
 }
 
+/* ============ 远程开仓指令（模拟真实后端下发，测试用） ============ */
+let mockOpenCompartment = -1;   /* -1 无请求；0 全开；1-14 指定隔仓 */
+let mockOpenRequestedAt = null;
+
+/* 读取当前指令（模拟后端 5min 未领取自动清除） */
+function getPendingOpen() {
+  if (mockOpenCompartment >= 0 && mockOpenRequestedAt) {
+    if (Date.now() - mockOpenRequestedAt > 5 * 60 * 1000) {
+      mockOpenCompartment = -1;
+      mockOpenRequestedAt = null;
+      console.log('[mock-open] 5min 未领取，自动清除');
+    }
+  }
+  return mockOpenCompartment;
+}
+function getPendingOpenAt() {
+  return mockOpenRequestedAt ? new Date(mockOpenRequestedAt).toISOString() : null;
+}
+
 function handleSyncSnapshot(req) {
   return {
     hardware_identifier: req.body.hardwareIdentifier,
     box_paired: true,
     synced_at: new Date().toISOString(),
-    // 模拟远程开仓：可改这里返回 1-14（指定隔仓）或 0（全开），-1/省略 = 无请求
-    pending_open_compartment: -1,
-    pending_open_requested_at: null,
+    // 远程开仓指令从 /api/mock/open 动态读取（模拟真实后端下发）
+    pending_open_compartment: getPendingOpen(),
+    pending_open_requested_at: getPendingOpenAt(),
     events: [
       {
         event_id: 'evt_mock_0001',
@@ -158,6 +177,22 @@ app.post('/api/device-rpc', (req, res) => {
   // 3. 成功返回
   console.log(`  → 200 ${action}`);
   res.status(200).json({ data });
+});
+
+/* ============ 指令控制接口（测试远程开仓，模拟后端下发） ============ */
+app.post('/api/mock/open', (req, res) => {
+  const comp = req.body?.compartment;
+  if (!Number.isInteger(comp) || comp < -1 || comp > 14) {
+    return res.status(400).json({ error: 'compartment must be -1..14' });
+  }
+  mockOpenCompartment = comp;
+  mockOpenRequestedAt = (comp >= 0) ? Date.now() : null;
+  console.log(`[mock-open] compartment=${comp} requested`);
+  res.json({ pending_open_compartment: comp });
+});
+
+app.get('/api/mock/open', (req, res) => {
+  res.json({ pending_open_compartment: getPendingOpen() });
 });
 
 /* 健康检查 */
