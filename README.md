@@ -13,7 +13,10 @@ node server.js        # 默认端口 3000
 测试：
 ```bash
 # 健康检查
-curl http://localhost:3000/
+curl http://localhost:3000/health
+
+# 演示控制台（浏览器打开遥控页面，见下）
+# 浏览器访问 http://localhost:3000/
 
 # sync-snapshot（API key 必须是 64 位 hex）
 curl -X POST http://localhost:3000/api/device-rpc \
@@ -61,7 +64,20 @@ curl https://thecocare-mock.onrender.com/api/device-rpc \
 ```
 应返回 `{"data":{"code":"482913",...}}`
 
-> ⚠️ **国内访问测试**：用手机 4G 浏览器打开 `https://thecocare-mock.onrender.com/`，能看到 `{"status":"ok"...}` 说明国内可达。连不上就换国内云（腾讯云/阿里云轻量服务器）。
+> ⚠️ **国内访问测试**：用手机 4G 访问 `https://thecocare-mock.onrender.com/health`，能看到 `{"status":"ok"...}` 说明国内可达。连不上就换国内云（腾讯云/阿里云轻量服务器）。
+
+## 演示控制台（网页遥控远程开仓）
+
+mock 同时托管一个**网页遥控台**（`public/index.html`，同源托管免 CORS）：
+
+- 本地：浏览器打开 `http://localhost:3000/`
+- 云端：部署后打开 `https://thecocare-mock.onrender.com/`（手机 4G 可访问）
+
+页面功能：下发开仓指令（全开 0 / 指定隔仓 1~14 / 清除 -1）、实时显示后端待领取指令与 5 分钟倒计时、模拟一次 `sync-snapshot` 看设备轮询视角、模拟按键 `record-event` 上报。
+
+> 演示闭环链路：网页 → `POST /api/mock/open`（写指令进 mock）→ 真机每 ~10s 轮询 `sync-snapshot` 读到 `pending_open_compartment` → 执行继电器（GPIO4/2/1/3）。
+> mock 只记录指令、**不返回设备执行回执**，设备动作需观察真机继电器/串口日志；指令 5 分钟未领取自动清除。
+> ⚠️ 页面**公开无鉴权**，仅演示/联调用，勿指向生产后继续暴露。
 
 ## 改 ESP32 配置
 
@@ -82,6 +98,7 @@ CONFIG_TCC_API_PATH = /api/device-rpc
 | ✅ 测试 6 种 action | otp/sync-snapshot/record-event/reset/sim-removed/due-events |
 | ✅ 测试 JSON 解析 | ESP32 是否正确解析附录 A 格式响应 |
 | ✅ 测试错误处理 | 422 校验失败、未知 action |
+| ✅ 网页遥控台 | 托管演示控制台，浏览器远程下发开仓指令 |
 | ✅ 模拟事件 | 修改 `handleSyncSnapshot` 里的 events 数组 |
 
 | 不能做 | 说明 |

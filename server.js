@@ -12,11 +12,15 @@
  * 部署：Render/Railway 自动 HTTPS
  */
 
+const path = require('path');
 const express = require('express');
 const app = express();
 
 // 解析 JSON body
 app.use(express.json());
+
+// 静态托管演示控制台（同源，免 CORS）— public/index.html
+app.use(express.static(path.join(__dirname, 'public')));
 
 const PORT = process.env.PORT || 3000;
 
@@ -195,8 +199,8 @@ app.get('/api/mock/open', (req, res) => {
   res.json({ pending_open_compartment: getPendingOpen() });
 });
 
-/* 健康检查 */
-app.get('/', (req, res) => {
+/* 健康检查（根路径 '/' 由 public/index.html 演示控制台接管） */
+app.get('/health', (req, res) => {
   res.json({ status: 'ok', service: 'thecocare-mock' });
 });
 
