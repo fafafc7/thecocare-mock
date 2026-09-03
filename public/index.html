@@ -212,6 +212,8 @@
       var r=await fetch('/api/mock/open');
       var j=await r.json();
       pending=j.pending_open_compartment;
+      // 用 mock 返回的真实下发时间(requested_at)算剩余时间，替代本地估算
+      sentAt = (pending>=0 && j.requested_at) ? Date.parse(j.requested_at) : 0;
       if(pending<0) sentAt=0;
       pillState();
       var at=pending>=0&&sentAt>0?'<b id="cd">倒计时 --:--</b> · ':'';

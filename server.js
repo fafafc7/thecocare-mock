@@ -196,7 +196,10 @@ app.post('/api/mock/open', (req, res) => {
 });
 
 app.get('/api/mock/open', (req, res) => {
-  res.json({ pending_open_compartment: getPendingOpen() });
+  res.json({
+    pending_open_compartment: getPendingOpen(),
+    requested_at: getPendingOpenAt(),
+  });
 });
 
 /* 健康检查（根路径 '/' 由 public/index.html 演示控制台接管） */
