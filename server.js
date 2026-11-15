@@ -99,12 +99,13 @@ function openQueue(hardware) {
 function handleSyncSnapshot(req) {
   const queue = openQueue(req.body.hardwareIdentifier);
   const reliable = req.body.reliableOpenQueue === true;
-  if (reliable && typeof req.body.openCommandAck === 'string') {
+  const preview = req.body.previewOpenQueue === true;
+  if (!preview && reliable && typeof req.body.openCommandAck === 'string') {
     const acknowledgedAt = Date.parse(req.body.openCommandAck);
     queue.acknowledge(acknowledgedAt, req.body.openCommandResult);
   }
   /* New firmware confirms durable outcomes. Legacy clients retain FIFO take. */
-  const pendingOpen = reliable ? queue.lease() : queue.take();
+  const pendingOpen = preview ? queue.peek() : reliable ? queue.lease() : queue.take();
   return {
     hardware_identifier: req.body.hardwareIdentifier,
     box_paired: true,
@@ -242,6 +243,7 @@ app.get('/api/mock/open', (req, res) => {
       : null,
     queue_depth: mockOpenQueue.size(),
     last_result: mockOpenQueue.lastResult,
+    queue: mockOpenQueue.list(),
   });
 });
 

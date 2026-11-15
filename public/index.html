@@ -55,6 +55,8 @@
   .grid button.tap{background:#eef2ef; color:var(--teal-d); padding:13px 0; font-weight:600}
   .grid button.tap:hover{background:#dde7e3}
   .grid button.tap.hot{background:var(--teal); color:#fff}
+  .queue-list{display:flex; flex-wrap:wrap; gap:6px; margin-top:10px}
+  .queue-item{background:#eef2ef; color:var(--teal-d); border-radius:7px; padding:4px 8px; font-size:12px}
 
   /* D/E 输出 */
   .out{margin-top:10px; background:#20272e; color:#d7e5e1; border-radius:10px;
@@ -95,7 +97,7 @@
 
   <!-- B. 待领取指令状态 -->
   <section class="card">
-    <h2>后端待领取指令</h2>
+    <h2>后端开仓队列</h2>
     <div class="pending-bar">
       <div class="pill idle" id="pill">读取中…</div>
       <div class="meta" id="pendingMeta">
@@ -103,6 +105,7 @@
         mock 5 分钟未领取自动清除；手动清除请用下方"清除指令"。
       </div>
     </div>
+    <div class="queue-list" id="queueList" aria-live="polite"></div>
   </section>
 
   <!-- C. 下发 -->
@@ -117,9 +120,9 @@
 
   <!-- D. 设备视角 -->
   <section class="card">
-    <h2>设备视角（模拟一次 sync-snapshot）</h2>
-    <button class="tap" id="btnSync" style="padding:10px 16px;font-size:14px">运行 sync-snapshot</button>
-    <div class="out" id="outSync">点上方按钮，查看"真机每次轮询看到的完整响应"。</div>
+    <h2>设备视角（只读预览）</h2>
+    <button class="tap" id="btnSync" style="padding:10px 16px;font-size:14px">预览 sync-snapshot</button>
+    <div class="out" id="outSync">查看响应示例，预览不会领取指令。</div>
   </section>
 
   <!-- E. 模拟按键 -->
@@ -138,9 +141,8 @@
   </section>
 
   <div class="hint">
-    <b>演示闭环提示：</b>① 真机开机连网后每 ~10s 轮询一次 mock；② 本页点"开仓 #N"只是把指令写进 mock，真机下次轮询
-    读到 <code>pending_open_compartment</code> 才会执行继电器（GPIO4/2/1/3）；③ mock 只记录指令、<b>不返回设备执行回执</b>，
-    设备是否真的动作请观察<b>真机继电器/串口日志</b>；④ "后端待领取指令"状态会在真机轮询后保持，直到 5 分钟自动清除或手动清除——这是 mock 行为，不代表设备没执行。
+    指令按点击顺序排队，按钮高亮表示队列中有该仓的指令。设备轮询间隔以固件配置为准。
+    未领取指令超过 5 分钟会过期。设备回执反映固件处理结果，实际开仓请核对设备。
   </div>
   <div class="foot">TheCoCare mock · 公开无鉴权 · 仅演示/联调用，勿用于生产</div>
 </main>
@@ -161,9 +163,13 @@
   $('#hostLabel').textContent=location.origin;
 
   // ---------- 工具 ----------
-  function ident(){
-    var hw=$('#hw').value.trim(), key=$('#key').value.trim();
+  function selectedHardware(){
+    var hw=$('#hw').value.trim();
     if(!/^TCC[0-9]{2}-[0-9]{7}$/.test(hw)) throw new Error('hardwareIdentifier 格式应为 TCC26-0069010');
+    return hw;
+  }
+  function ident(){
+    var hw=selectedHardware(), key=$('#key').value.trim();
     if(!/^[0-9a-fA-F]{64}$/.test(key)) throw new Error('deviceApiKey 需为 64 位 hex');
     try{ localStorage.setItem('tcc.'+HW,hw); localStorage.setItem('tcc.'+KEY,key);}catch(e){}
     return {action:'', hardwareIdentifier:hw, deviceApiKey:key};
@@ -185,7 +191,7 @@
   }
 
   // ---------- B 状态 ----------
-  var pending=-1, sentAt=0;
+  var pending=-1, queueItems=[], latestApplied=0, nextRefresh=0, mutationVersion=0;
   var PILL=$('#pill'), PMETA=$('#pendingMeta');
 
   function compLabel(c){
@@ -198,33 +204,49 @@
       PILL.innerHTML=pending===0?'全开':'#'+pending+' 开仓'; }
     else{ PILL.classList.add('idle'); PILL.classList.remove('active','all'); PILL.textContent='无指令'; }
   }
-  var tickTimer=setInterval(tickCountdown,1000);
-  function tickCountdown(){
-    if(pending>=0 && sentAt>0){
-      var remain=5*60*1000-(Date.now()-sentAt);
-      var m=Math.max(0,Math.floor(remain/60000)), s=Math.max(0,Math.floor(remain%60000/1000));
-      var t=(m<10?'0':'')+m+':'+(s<10?'0':'')+s;
-      $('#cd').textContent='倒计时 '+t;
+  function renderQueue(lastResult){
+    var list=$('#queueList');
+    list.replaceChildren();
+    queueItems.forEach(function(item,index){
+      var node=document.createElement('span');
+      node.className='queue-item';
+      node.textContent=(index+1)+'. '+compLabel(item.compartment)+
+        (item.delivered ? ' · 等待设备确认' : ' · 等待领取');
+      list.appendChild(node);
+    });
+    if(lastResult){
+      var states={executed:'设备报告已执行',failed:'设备报告处理失败',interrupted:'设备复位中断'};
+      var result=document.createElement('span');
+      result.className='queue-item';
+      result.textContent='最近结果：'+compLabel(lastResult.compartment)+' · '+
+        (states[lastResult.result] || '未知状态');
+      list.appendChild(result);
     }
+    PMETA.textContent=queueItems.length
+      ? '队首：'+compLabel(pending)+'；共 '+queueItems.length+' 条。按顺序等待设备处理。'
+      : '当前没有待处理指令。';
   }
   async function refreshPending(){
+    var hw, id=++nextRefresh, version=mutationVersion;
     try{
-      var r=await fetch('/api/mock/open');
+      hw=selectedHardware();
+      var r=await fetch('/api/mock/open?hardwareIdentifier='+encodeURIComponent(hw),{cache:'no-store'});
       var j=await r.json();
+      if(!r.ok) throw new Error(j.error||'读取队列失败');
+      if(id<latestApplied || version!==mutationVersion || hw!==$('#hw').value.trim()) return;
+      latestApplied=id;
       pending=j.pending_open_compartment;
-      // 用 mock 返回的真实下发时间(requested_at)算剩余时间，替代本地估算
-      sentAt = (pending>=0 && j.requested_at) ? Date.parse(j.requested_at) : 0;
-      if(pending<0) sentAt=0;
+      queueItems=Array.isArray(j.queue) ? j.queue : [];
       pillState();
-      var at=pending>=0&&sentAt>0?'<b id="cd">倒计时 --:--</b> · ':'';
-      PMETA.innerHTML='后端当前持有指令：<b>'+compLabel(pending)+'</b>。'+
-        (pending>=0
-          ? at+'<span style="color:var(--ok)">真机下个轮询将读到并执行</span>。'
-          : '下发后需等真机<b>下个轮询(~10s)</b>领取执行。')+
-        '<br>mock 5 分钟未领取自动清除；手动清除用下方"清除指令"。';
-      if(pending>=0) tickCountdown();
+      renderQueue(j.last_result);
       markHotCell();
-    }catch(e){ pillState(); PMETA.textContent='无法连接 mock：'+(e&&e.message||e); }
+    }catch(e){
+      if(id<latestApplied || version!==mutationVersion || (hw && hw!==$('#hw').value.trim())) return;
+      latestApplied=id;
+      pending=-1; queueItems=[]; pillState(); markHotCell();
+      $('#queueList').replaceChildren();
+      PMETA.textContent='无法读取队列：'+(e&&e.message||e);
+    }
   }
 
   // ---------- C 下发按钮 ----------
@@ -242,19 +264,33 @@
     b.addEventListener('click',function(){sendOpen(Number(this.dataset.send));});
   });
   function markHotCell(){
-    for(var i=1;i<=14;i++) btns[i].classList.toggle('hot', pending===i);
-  }
-  async function sendOpen(n){
-    var who = n===0?'全部开仓':n>0?'开仓 #'+n:'清除指令';
-    try{
-      await post('/api/mock/open',{compartment:n});
-      if(n>=0){ pending=n; sentAt=Date.now(); toast('✓ 已下发：'+who+' — 等真机轮询领取'); }
-      else { toast('✓ 已清除后端指令'); }
-      refreshPending();
-    }catch(e){
-      toast('✗ 下发失败：'+(e.error||'请确认 compartment 在 -1..14'));
+    for(var i=1;i<=14;i++){
+      var count=queueItems.filter(function(item){return item.compartment===i;}).length;
+      btns[i].classList.toggle('hot', count>0);
+      btns[i].textContent=count>1 ? i+' ×'+count : String(i);
+      btns[i].setAttribute('aria-label','隔仓 '+i+(count ? '，队列中 '+count+' 条' : ''));
     }
   }
+  var sendSequence=Promise.resolve();
+  function sendOpen(n){
+    var who = n===0?'全部开仓':n>0?'开仓 #'+n:'清除指令';
+    var hw;
+    try{hw=selectedHardware();}catch(e){toast('✗ '+e.message);return;}
+    sendSequence=sendSequence.then(async function(){
+    try{
+      mutationVersion++;
+      await post('/api/mock/open',{compartment:n,hardwareIdentifier:hw});
+      if(n>=0){ toast('✓ 已加入队列：'+who+'，等待设备处理'); }
+      else { toast('✓ 已清除后端指令'); }
+    }catch(e){
+      toast('✗ 操作失败：'+(e.error||e.message||'请检查网络'));
+    }finally{
+      mutationVersion++;
+      refreshPending();
+    }
+    });
+  }
+  $('#hw').addEventListener('change',refreshPending);
 
   // ---------- D 设备视角 ----------
   $('#btnSync').addEventListener('click',async function(){
@@ -262,14 +298,14 @@
     out.classList.remove('err'); out.textContent='请求中…';
     var base; try{ base=ident(); }catch(e){ showOut(out,{error:e.message},false); return; }
     base.action='sync-snapshot'; base.windowHours=48; base.batteryPercent=85;
+    base.previewOpenQueue=true;
     try{
       var j=await post('/api/device-rpc',base);
       var d=j.data;
       out.classList.remove('err');
       var marker='';
-      if(d.pending_open_compartment>=0) marker=' ← 后端有开仓指令，真机将据此开仓\n';
-      out.textContent='请求: POST '+location.origin+'/api/device-rpc\n'+
-        JSON.stringify(base,null,2)+'\n\n响应 data'+marker+'\n'+JSON.stringify(d,null,2);
+      if(d.pending_open_compartment>=0) marker=' ← 队首指令，预览未领取\n';
+      out.textContent='只读预览\n\n响应 data'+marker+'\n'+JSON.stringify(d,null,2);
     }catch(e){ showOut(out,e,false); }
   });
 

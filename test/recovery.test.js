@@ -83,12 +83,31 @@ test('HTTP rapid requests, lost response, ACK replay and device isolation', asyn
     })).data;
   }
   try {
-    for (const compartment of [1, 2, 3]) {
+    for (const compartment of [1, 2, 3, 4, 2]) {
       await post('/api/mock/open', { compartment, hardwareIdentifier });
     }
+    const getQueue = async hw => {
+      const response = await fetch(base + '/api/mock/open?hardwareIdentifier=' + encodeURIComponent(hw));
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    let state = await getQueue(hardwareIdentifier);
+    assert.deepEqual(state.queue.map(item => item.compartment), [1, 2, 3, 4, 2]);
+    assert.deepEqual(state.queue.map(item => item.delivered), [false, false, false, false, false]);
+    const preview = await snapshot({ previewOpenQueue: true });
+    assert.equal(preview.pending_open_compartment, 1);
+    state = await getQueue(hardwareIdentifier);
+    assert.deepEqual(state.queue.map(item => item.delivered), [false, false, false, false, false]);
     assert.equal((await snapshot({ hardwareIdentifier: 'TCC26-0000001' })).pending_open_compartment, -1);
     const first = await snapshot();
     assert.equal(first.pending_open_compartment, 1);
+    state = await getQueue(hardwareIdentifier);
+    assert.deepEqual(state.queue.map(item => item.delivered), [true, false, false, false, false]);
+    await snapshot({
+      previewOpenQueue: true, openCommandAck: first.pending_open_requested_at,
+      openCommandResult: 'executed'
+    });
+    assert.equal((await getQueue(hardwareIdentifier)).queue_depth, 5);
     assert.equal((await snapshot()).pending_open_requested_at, first.pending_open_requested_at);
     const ack = { openCommandAck: first.pending_open_requested_at, openCommandResult: 'executed' };
     const second = await snapshot(ack);
@@ -98,8 +117,16 @@ test('HTTP rapid requests, lost response, ACK replay and device isolation', asyn
       openCommandAck: second.pending_open_requested_at, openCommandResult: 'executed'
     });
     assert.equal(third.pending_open_compartment, 3);
-    assert.equal((await snapshot({
+    const fourth = await snapshot({
       openCommandAck: third.pending_open_requested_at, openCommandResult: 'executed'
+    });
+    assert.equal(fourth.pending_open_compartment, 4);
+    const fifth = await snapshot({
+      openCommandAck: fourth.pending_open_requested_at, openCommandResult: 'executed'
+    });
+    assert.equal(fifth.pending_open_compartment, 2);
+    assert.equal((await snapshot({
+      openCommandAck: fifth.pending_open_requested_at, openCommandResult: 'executed'
     })).pending_open_compartment, -1);
   } finally {
     server.closeAllConnections();

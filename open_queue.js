@@ -95,6 +95,15 @@ class OpenCommandQueue {
     return item ? { compartment: item.compartment, requestedAt: item.requestedAt } : null;
   }
 
+  list() {
+    this.purgeExpired();
+    return this.items.map(item => ({
+      compartment: item.compartment,
+      requested_at: new Date(item.requestedAt).toISOString(),
+      delivered: item.delivered === true,
+    }));
+  }
+
   lease() {
     this.purgeExpired();
     if (this.items.length && !this.items[0].delivered) {
