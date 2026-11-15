@@ -14,6 +14,8 @@
 
 const path = require('path');
 const express = require('express');
+const { OpenCommandQueue } = require('./open_queue');
+const { EventStore } = require('./event_store');
 const app = express();
 
 // 解析 JSON body
@@ -50,6 +52,14 @@ function validate(req) {
     if (!EVENT_TYPES.includes(eventType)) {
       return 'invalid eventType';
     }
+    if (req.body.occurredAt !== undefined &&
+        (typeof req.body.occurredAt !== 'string' || !Number.isFinite(Date.parse(req.body.occurredAt)))) {
+      return 'invalid occurredAt';
+    }
+    if (req.body.operationId !== undefined &&
+        (typeof req.body.operationId !== 'string' || !req.body.operationId.length || req.body.operationId.length > 128)) {
+      return 'invalid operationId';
+    }
   }
   if (action === 'sync-snapshot') {
     const { windowHours } = req.body;
@@ -72,32 +82,38 @@ function handleOtp() {
 }
 
 /* ============ 远程开仓指令（模拟真实后端下发，测试用） ============ */
-let mockOpenCompartment = -1;   /* -1 无请求；0 全开；1-14 指定隔仓 */
-let mockOpenRequestedAt = null;
-
-/* 读取当前指令（模拟后端 5min 未领取自动清除） */
-function getPendingOpen() {
-  if (mockOpenCompartment >= 0 && mockOpenRequestedAt) {
-    if (Date.now() - mockOpenRequestedAt > 5 * 60 * 1000) {
-      mockOpenCompartment = -1;
-      mockOpenRequestedAt = null;
-      console.log('[mock-open] 5min 未领取，自动清除');
-    }
+const queues = new Map();
+const defaultHardware = process.env.MOCK_HARDWARE_ID || 'TCC26-0069010';
+const queueDirectory = process.env.OPEN_QUEUE_DIR || path.join(__dirname, 'data');
+let eventStore;
+function openQueue(hardware) {
+  if (!HW_ID_RE.test(hardware)) throw new Error('invalid hardware identifier');
+  if (!queues.has(hardware)) {
+    queues.set(hardware, new OpenCommandQueue({
+      maxSize: 16, storagePath: path.join(queueDirectory, hardware + '.json')
+    }));
   }
-  return mockOpenCompartment;
-}
-function getPendingOpenAt() {
-  return mockOpenRequestedAt ? new Date(mockOpenRequestedAt).toISOString() : null;
+  return queues.get(hardware);
 }
 
 function handleSyncSnapshot(req) {
+  const queue = openQueue(req.body.hardwareIdentifier);
+  const reliable = req.body.reliableOpenQueue === true;
+  if (reliable && typeof req.body.openCommandAck === 'string') {
+    const acknowledgedAt = Date.parse(req.body.openCommandAck);
+    queue.acknowledge(acknowledgedAt, req.body.openCommandResult);
+  }
+  /* New firmware confirms durable outcomes. Legacy clients retain FIFO take. */
+  const pendingOpen = reliable ? queue.lease() : queue.take();
   return {
     hardware_identifier: req.body.hardwareIdentifier,
     box_paired: true,
     synced_at: new Date().toISOString(),
     // 远程开仓指令从 /api/mock/open 动态读取（模拟真实后端下发）
-    pending_open_compartment: getPendingOpen(),
-    pending_open_requested_at: getPendingOpenAt(),
+    pending_open_compartment: pendingOpen ? pendingOpen.compartment : -1,
+    pending_open_requested_at: pendingOpen
+      ? new Date(pendingOpen.requestedAt).toISOString()
+      : null,
     events: [
       {
         event_id: 'evt_mock_0001',
@@ -124,7 +140,14 @@ function handleSyncSnapshot(req) {
 function handleRecordEvent(req) {
   // 记录到日志（方便调试）
   console.log(`[record-event] comp=${req.body.compartmentNumber} type=${req.body.eventType}`);
-  return { recorded: true };
+  if (!eventStore) eventStore = new EventStore(path.join(queueDirectory, 'events.json'));
+  return eventStore.record({
+    hardwareIdentifier: req.body.hardwareIdentifier,
+    compartmentNumber: req.body.compartmentNumber,
+    eventType: req.body.eventType,
+    occurredAt: req.body.occurredAt || null,
+    operationId: req.body.operationId || null,
+  });
 }
 
 function handleReset() {
@@ -185,20 +208,40 @@ app.post('/api/device-rpc', (req, res) => {
 
 /* ============ 指令控制接口（测试远程开仓，模拟后端下发） ============ */
 app.post('/api/mock/open', (req, res) => {
+  const hardware = req.body?.hardwareIdentifier || defaultHardware;
+  if (!HW_ID_RE.test(hardware)) return res.status(400).json({ error: 'invalid hardwareIdentifier' });
+  const mockOpenQueue = openQueue(hardware);
   const comp = req.body?.compartment;
   if (!Number.isInteger(comp) || comp < -1 || comp > 14) {
     return res.status(400).json({ error: 'compartment must be -1..14' });
   }
-  mockOpenCompartment = comp;
-  mockOpenRequestedAt = (comp >= 0) ? Date.now() : null;
-  console.log(`[mock-open] compartment=${comp} requested`);
-  res.json({ pending_open_compartment: comp });
+  if (comp === -1) {
+    mockOpenQueue.clear();
+    console.log('[mock-open] queue cleared');
+    return res.json({ pending_open_compartment: -1, queue_depth: 0 });
+  }
+  if (!mockOpenQueue.enqueue(comp)) {
+    return res.status(409).json({ error: 'open command queue is full' });
+  }
+  console.log(`[mock-open] compartment=${comp} queued depth=${mockOpenQueue.size()}`);
+  res.json({
+    pending_open_compartment: comp,
+    queue_depth: mockOpenQueue.size(),
+  });
 });
 
 app.get('/api/mock/open', (req, res) => {
+  const hardware = req.query.hardwareIdentifier || defaultHardware;
+  if (!HW_ID_RE.test(hardware)) return res.status(400).json({ error: 'invalid hardwareIdentifier' });
+  const mockOpenQueue = openQueue(hardware);
+  const pendingOpen = mockOpenQueue.peek();
   res.json({
-    pending_open_compartment: getPendingOpen(),
-    requested_at: getPendingOpenAt(),
+    pending_open_compartment: pendingOpen ? pendingOpen.compartment : -1,
+    requested_at: pendingOpen
+      ? new Date(pendingOpen.requestedAt).toISOString()
+      : null,
+    queue_depth: mockOpenQueue.size(),
+    last_result: mockOpenQueue.lastResult,
   });
 });
 
@@ -207,6 +250,12 @@ app.get('/health', (req, res) => {
   res.json({ status: 'ok', service: 'thecocare-mock' });
 });
 
-app.listen(PORT, () => {
+app.use((error, req, res, next) => {
+  console.error('[storage/request failure]', error.message);
+  res.status(503).json({ error: 'Request could not be persisted or processed.' });
+});
+
+if (require.main === module) app.listen(PORT, () => {
   console.log(`TheCoCare mock server running on port ${PORT}`);
 });
+module.exports = app;

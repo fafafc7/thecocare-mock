@@ -4,7 +4,8 @@
   "description": "Mock backend for TheCoCare Box device-rpc API (replicates tech doc Appendix A)",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test test/*.test.js"
   },
   "engines": {
     "node": ">=18"
