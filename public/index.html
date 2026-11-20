@@ -97,7 +97,7 @@
 
   <section class="card">
     <h2>演示日程（按上方设备标识下发）</h2>
-    <p>输入北京时间和英文事项，最多 10 条；设备下次成功同步后显示最近的日程。此处仅演示显示，不会自动开仓或触发提醒。</p>
+    <p>输入北京时间和英文事项，最多 10 条。设备固件同步日程并按实际功能处理；下方延后时间根据设备上报推算，仅供演示。</p>
     <div class="row">
       <div><label for="scheduleComp">仓号（1–14）</label><input id="scheduleComp" type="number" min="1" max="14" value="1"></div>
       <div><label for="scheduleTime">计划时间（北京时间）</label><input id="scheduleTime" type="datetime-local" step="60"></div>
@@ -206,19 +206,26 @@
     return j;
   }
 
+  var scheduleRequest = 0;
   async function refreshSchedule(){
     var out=$('#scheduleList');
+    var seq=++scheduleRequest;
     try {
       var hw=selectedHardware();
       var r=await fetch('/api/mock/schedule?hardwareIdentifier='+encodeURIComponent(hw),{cache:'no-store'});
       var j=await r.json(); if(!r.ok) throw new Error(j.error||'读取失败');
-      if(hw!==$('#hw').value.trim()) return;
+      if(seq!==scheduleRequest || hw!==$('#hw').value.trim()) return;
       out.classList.remove('err');
       out.textContent=j.events.length ? j.events.map(function(e){
-        var beijing=new Date(Date.parse(e.scheduled_at)+8*3600000).toISOString().slice(0,16).replace('T',' ');
-        return 'C'+String(e.compartment_number).padStart(2,'0')+'  '+beijing+' 北京时间  '+e.item_summary;
+        function beijing(value){return new Date(Date.parse(value)+8*3600000).toISOString().slice(0,16).replace('T',' ');}
+        var line='C'+String(e.compartment_number).padStart(2,'0')+'  原定 '+beijing(e.scheduled_at)+' 北京时间  '+e.item_summary;
+        if(e.display_action==='snoozed' && e.display_snoozed_until)
+          line+='\n  已上报延后 → '+beijing(e.display_snoozed_until)+'（按同仓最近日程及操作时间推算）';
+        else if(e.display_action==='opened') line+='\n  已上报打开／取用（按同仓最近日程推算）';
+        else if(e.display_action==='skipped') line+='\n  已上报跳过（按同仓最近日程推算）';
+        return line;
       }).join('\n') : '当前设备没有演示日程。';
-    } catch(e){ out.classList.add('err'); out.textContent='读取日程失败：'+(e.message||e); }
+    } catch(e){ if(seq!==scheduleRequest) return; out.classList.add('err'); out.textContent='读取日程失败：'+(e.message||e); }
   }
   $('#scheduleAdd').addEventListener('click',async function(){
     try {
@@ -385,6 +392,7 @@
   pillState();
   refreshPending();
   setInterval(refreshPending,2000);
+  setInterval(refreshSchedule,5000);
 })();
 </script>
 </body>

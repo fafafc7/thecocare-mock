@@ -40,9 +40,22 @@ test('per-device schedules flow to snapshots and survive a server restart', asyn
     assert.equal(events.length, 1); assert.equal(events[0].compartment_number, 4);
     assert.equal(events[0].scheduled_at, when); assert.equal(events[0].item_summary, entry.summary);
     assert.deepEqual((await snapshot(other)).data.data.events, []);
+    const occurred = new Date(Date.parse(when) + 2000).toISOString();
+    const action = {action:'record-event', hardwareIdentifier:hw, deviceApiKey:'0'.repeat(64),
+      compartmentNumber:4, eventType:'snoozed', occurredAt:occurred, operationId:'unique-operation'};
+    assert.equal((await request('/api/device-rpc','POST',action)).status, 200);
+    assert.equal((await request('/api/device-rpc','POST',action)).data.data.duplicate, true);
+    const shown = (await request('/api/mock/schedule?hardwareIdentifier=' + hw)).data.events[0];
+    assert.equal(shown.display_action, 'snoozed');
+    assert.equal(shown.display_snoozed_until, new Date(Date.parse(occurred)+900000).toISOString());
+    events = (await snapshot(hw)).data.data.events;
+    assert.equal(events[0].scheduled_at, when); assert.equal(events[0].status, 'scheduled');
+    assert.equal(events[0].display_snoozed_until, undefined);
     for (let i = 0; i < 9; i++) {
       assert.equal((await request('/api/mock/schedule', 'POST', {...entry, summary: '\\'.repeat(63)})).status, 200);
     }
+    const ambiguous = (await request('/api/mock/schedule?hardwareIdentifier=' + hw)).data.events;
+    assert.ok(ambiguous.every(event => event.display_action === undefined));
     assert.equal((await request('/api/mock/schedule', 'POST', entry)).status, 409);
     const full = await snapshot(hw);
     assert.ok(Buffer.byteLength(JSON.stringify(full.data)) < 4096);

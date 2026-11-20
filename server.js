@@ -104,6 +104,34 @@ function writeSchedule(hardware, events) {
   fs.writeFileSync(temporary, JSON.stringify({ version: 1, events }));
   fs.renameSync(temporary, filename);
 }
+/* Display-only projection. record-event lacks an event ID, so match the most
+ * recent unambiguous event for this compartment at the operation time. */
+function scheduleForDisplay(hardware) {
+  const events = readSchedule(hardware);
+  if (!eventStore) eventStore = new EventStore(path.join(queueDirectory, 'events.json'));
+  const latest = new Map();
+  for (const op of eventStore.events) {
+    if (op.hardwareIdentifier !== hardware || typeof op.occurredAt !== 'string' ||
+        !/(?:Z|[+-]\d\d:\d\d)$/i.test(op.occurredAt)) continue;
+    const at = Date.parse(op.occurredAt);
+    if (!Number.isFinite(at)) continue;
+    const candidates = events.filter(e => e.compartment_number === op.compartmentNumber &&
+        Number.isFinite(Date.parse(e.scheduled_at)) && Date.parse(e.scheduled_at) <= at)
+      .sort((a, b) => Date.parse(b.scheduled_at) - Date.parse(a.scheduled_at));
+    if (!candidates.length || (candidates.length > 1 &&
+        candidates[0].scheduled_at === candidates[1].scheduled_at)) continue;
+    const event = candidates[0];
+    const prior = latest.get(event.event_id);
+    if (!prior || at > prior.at) latest.set(event.event_id, { at, action: op.eventType });
+  }
+  return events.map(event => {
+    const op = latest.get(event.event_id);
+    if (!op) return event;
+    return { ...event, display_action: op.action,
+      display_occurred_at: new Date(op.at).toISOString(),
+      display_snoozed_until: op.action === 'snoozed' ? new Date(op.at + 15 * 60000).toISOString() : null };
+  });
+}
 function openQueue(hardware) {
   if (!HW_ID_RE.test(hardware)) throw new Error('invalid hardware identifier');
   if (!queues.has(hardware)) {
@@ -202,7 +230,7 @@ app.post('/api/device-rpc', (req, res) => {
 app.get('/api/mock/schedule', (req, res) => {
   const hardware = req.query.hardwareIdentifier || defaultHardware;
   if (!HW_ID_RE.test(hardware)) return res.status(400).json({ error: 'invalid hardwareIdentifier' });
-  res.json({ events: readSchedule(hardware) });
+  res.json({ events: scheduleForDisplay(hardware) });
 });
 app.post('/api/mock/schedule', (req, res) => {
   const hardware = req.body?.hardwareIdentifier || defaultHardware;
