@@ -13,6 +13,7 @@
  */
 
 const path = require('path');
+const fs = require('node:fs');
 const express = require('express');
 const { OpenCommandQueue } = require('./open_queue');
 const { EventStore } = require('./event_store');
@@ -86,6 +87,23 @@ const queues = new Map();
 const defaultHardware = process.env.MOCK_HARDWARE_ID || 'TCC26-0069010';
 const queueDirectory = process.env.OPEN_QUEUE_DIR || path.join(__dirname, 'data');
 let eventStore;
+function scheduleFile(hardware) {
+  return path.join(queueDirectory, hardware + '.schedule.json');
+}
+function readSchedule(hardware) {
+  const filename = scheduleFile(hardware);
+  if (!fs.existsSync(filename)) return [];
+  const record = JSON.parse(fs.readFileSync(filename, 'utf8'));
+  if (record.version !== 1 || !Array.isArray(record.events)) throw new Error('Invalid schedule');
+  return record.events;
+}
+function writeSchedule(hardware, events) {
+  fs.mkdirSync(queueDirectory, { recursive: true });
+  const filename = scheduleFile(hardware);
+  const temporary = filename + '.tmp';
+  fs.writeFileSync(temporary, JSON.stringify({ version: 1, events }));
+  fs.renameSync(temporary, filename);
+}
 function openQueue(hardware) {
   if (!HW_ID_RE.test(hardware)) throw new Error('invalid hardware identifier');
   if (!queues.has(hardware)) {
@@ -115,26 +133,7 @@ function handleSyncSnapshot(req) {
     pending_open_requested_at: pendingOpen
       ? new Date(pendingOpen.requestedAt).toISOString()
       : null,
-    events: [
-      {
-        event_id: 'evt_mock_0001',
-        compartment_number: 3,
-        item_summary: 'Morning tablets',
-        scheduled_at: new Date(Date.now() + 3600 * 1000).toISOString(), // 1小时后
-        status: 'scheduled',
-        snooze_count: 0,
-        snoozed_until: null
-      },
-      {
-        event_id: 'evt_mock_0002',
-        compartment_number: 7,
-        item_summary: 'Evening vitamins',
-        scheduled_at: new Date(Date.now() + 8 * 3600 * 1000).toISOString(), // 8小时后
-        status: 'scheduled',
-        snooze_count: 0,
-        snoozed_until: null
-      }
-    ]
+    events: readSchedule(req.body.hardwareIdentifier)
   };
 }
 
@@ -159,19 +158,9 @@ function handleSimRemoved() {
   return { acknowledged: true };
 }
 
-function handleDueEvents() {
+function handleDueEvents(req) {
   return {
-    events: [
-      {
-        event_id: 'evt_mock_0001',
-        compartment_number: 3,
-        item_summary: 'Morning tablets',
-        scheduled_at: new Date(Date.now() + 3600 * 1000).toISOString(),
-        status: 'scheduled',
-        snooze_count: 0,
-        snoozed_until: null
-      }
-    ]
+    events: readSchedule(req.body.hardwareIdentifier).filter(e => Date.parse(e.scheduled_at) <= Date.now())
   };
 }
 
@@ -196,7 +185,7 @@ app.post('/api/device-rpc', (req, res) => {
     case 'record-event':  data = handleRecordEvent(req); break;
     case 'reset':         data = handleReset(); break;
     case 'sim-removed':   data = handleSimRemoved(); break;
-    case 'due-events':    data = handleDueEvents(); break;
+    case 'due-events':    data = handleDueEvents(req); break;
     default:
       console.log(`  → 422 unknown action: ${action}`);
       return res.status(422).json({ error: 'TheCoCare Box request could not be completed.' });
@@ -208,6 +197,40 @@ app.post('/api/device-rpc', (req, res) => {
 });
 
 /* ============ 指令控制接口（测试远程开仓，模拟后端下发） ============ */
+
+/* Demo schedules are separate from actuator commands and scoped to a device. */
+app.get('/api/mock/schedule', (req, res) => {
+  const hardware = req.query.hardwareIdentifier || defaultHardware;
+  if (!HW_ID_RE.test(hardware)) return res.status(400).json({ error: 'invalid hardwareIdentifier' });
+  res.json({ events: readSchedule(hardware) });
+});
+app.post('/api/mock/schedule', (req, res) => {
+  const hardware = req.body?.hardwareIdentifier || defaultHardware;
+  const { compartment, summary, scheduledAt } = req.body || {};
+  if (!HW_ID_RE.test(hardware)) return res.status(400).json({ error: 'invalid hardwareIdentifier' });
+  if (!Number.isInteger(compartment) || compartment < 1 || compartment > 14 ||
+      typeof summary !== 'string' || !/^[\x20-\x7e]{1,63}$/.test(summary) ||
+      typeof scheduledAt !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(scheduledAt) ||
+      Number(scheduledAt.slice(0, 4)) > 2099 ||
+      !Number.isFinite(Date.parse(scheduledAt)) || new Date(scheduledAt).toISOString() !== scheduledAt ||
+      Date.parse(scheduledAt) <= Date.now()) {
+    return res.status(400).json({ error: '需填写1-14号仓、1-63个英文字符和未来时间' });
+  }
+  const events = readSchedule(hardware);
+  /* Keep even escaped summaries within the device's 4096-byte response buffer. */
+  if (events.length >= 10) return res.status(409).json({ error: '日程最多10条，请先清除' });
+  events.push({ event_id: require('node:crypto').randomUUID(), compartment_number: compartment,
+    item_summary: summary, scheduled_at: scheduledAt, status: 'scheduled', snooze_count: 0 });
+  events.sort((a, b) => a.scheduled_at.localeCompare(b.scheduled_at));
+  writeSchedule(hardware, events);
+  res.json({ events });
+});
+app.delete('/api/mock/schedule', (req, res) => {
+  const hardware = req.query.hardwareIdentifier || defaultHardware;
+  if (!HW_ID_RE.test(hardware)) return res.status(400).json({ error: 'invalid hardwareIdentifier' });
+  writeSchedule(hardware, []);
+  res.json({ events: [] });
+});
 app.post('/api/mock/open', (req, res) => {
   const hardware = req.body?.hardwareIdentifier || defaultHardware;
   if (!HW_ID_RE.test(hardware)) return res.status(400).json({ error: 'invalid hardwareIdentifier' });

@@ -95,6 +95,22 @@
     <div class="api-host">API：<b id="hostLabel">…</b>（同源自动，无需填写）</div>
   </section>
 
+  <section class="card">
+    <h2>演示日程（按上方设备标识下发）</h2>
+    <p>输入北京时间和英文事项，最多 10 条；设备下次成功同步后显示最近的日程。此处仅演示显示，不会自动开仓或触发提醒。</p>
+    <div class="row">
+      <div><label for="scheduleComp">仓号（1–14）</label><input id="scheduleComp" type="number" min="1" max="14" value="1"></div>
+      <div><label for="scheduleTime">计划时间（北京时间）</label><input id="scheduleTime" type="datetime-local" step="60"></div>
+    </div>
+    <label for="scheduleSummary">事项（英文和数字，最多 63 字符）</label>
+    <input id="scheduleSummary" maxlength="63" placeholder="例如 Morning tablets">
+    <div class="row">
+      <button class="tap" id="scheduleAdd">添加日程</button>
+      <button class="tap clear" id="scheduleClear">清除该设备日程</button>
+    </div>
+    <div class="out" id="scheduleList">读取日程中…</div>
+  </section>
+
   <!-- B. 待领取指令状态 -->
   <section class="card">
     <h2>后端开仓队列</h2>
@@ -189,6 +205,42 @@
     if(!r.ok) throw j;
     return j;
   }
+
+  async function refreshSchedule(){
+    var out=$('#scheduleList');
+    try {
+      var hw=selectedHardware();
+      var r=await fetch('/api/mock/schedule?hardwareIdentifier='+encodeURIComponent(hw),{cache:'no-store'});
+      var j=await r.json(); if(!r.ok) throw new Error(j.error||'读取失败');
+      if(hw!==$('#hw').value.trim()) return;
+      out.classList.remove('err');
+      out.textContent=j.events.length ? j.events.map(function(e){
+        var beijing=new Date(Date.parse(e.scheduled_at)+8*3600000).toISOString().slice(0,16).replace('T',' ');
+        return 'C'+String(e.compartment_number).padStart(2,'0')+'  '+beijing+' 北京时间  '+e.item_summary;
+      }).join('\n') : '当前设备没有演示日程。';
+    } catch(e){ out.classList.add('err'); out.textContent='读取日程失败：'+(e.message||e); }
+  }
+  $('#scheduleAdd').addEventListener('click',async function(){
+    try {
+      var hw=selectedHardware(), value=$('#scheduleTime').value;
+      if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) throw new Error('请填写北京时间');
+      var date=new Date(value+':00+08:00');
+      if(!Number.isFinite(date.getTime())) throw new Error('时间无效');
+      await post('/api/mock/schedule',{hardwareIdentifier:hw,compartment:Number($('#scheduleComp').value),
+        summary:$('#scheduleSummary').value,scheduledAt:date.toISOString()});
+      toast('已添加日程，等待设备同步'); await refreshSchedule();
+    } catch(e){ toast('添加失败：'+(e.error||e.message||e)); }
+  });
+  $('#scheduleClear').addEventListener('click',async function(){
+    try {
+      var hw=selectedHardware();
+      var r=await fetch('/api/mock/schedule?hardwareIdentifier='+encodeURIComponent(hw),{method:'DELETE'});
+      var j=await r.json(); if(!r.ok) throw new Error(j.error||'清除失败');
+      toast('已清除该设备日程'); await refreshSchedule();
+    } catch(e){ toast('清除失败：'+(e.message||e)); }
+  });
+  $('#hw').addEventListener('change',refreshSchedule);
+  refreshSchedule();
 
   // ---------- B 状态 ----------
   var pending=-1, queueItems=[], latestApplied=0, nextRefresh=0, mutationVersion=0;
