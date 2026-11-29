@@ -1,5 +1,17 @@
 # TheCoCare device-rpc Mock 服务器
 
+## ESP32 远程固件升级
+
+在 Render 服务的 Environment 中配置两个独立的 64 位小写十六进制密钥。
+
+- `MOCK_OTA_ADMIN_KEY` 填在演示控制台的「OTA 管理密钥」。
+- `MOCK_OTA_DEVICE_KEY` 对应首次 USB 烧录时 ESP32 主工程配置的 OTA device key。设备保存到 NVS，后续 OTA 发布镜像的这个配置留空。
+- `MOCK_OTA_HARDWARE_ID` 可选，默认使用演示设备标识。
+
+设备需要先烧入支持远程 OTA 的主工程，并启用应用回滚。以后在演示控制台选中支持同一远程 OTA 协议的主工程 `thecocare_box.bin`，输入管理密钥，点「下发升级」。后台验证 ESP32-S3 应用类型和镜像校验摘要。设备收到指令后，经鉴权下载对应镜像，重启确认后回报结果。独立 lab、合并烧录镜像和没有远程 OTA 支持的旧固件会被拒绝。
+
+固件和升级状态存放在 `OPEN_QUEUE_DIR/ota-main`。Render 临时文件系统在重启或重新部署时可能清除这些数据，有持久磁盘时把 `OPEN_QUEUE_DIR` 指向挂载目录。台架上可重新上传待升级固件。待执行指令保留 24 小时，同一设备同时只接收一条指令。
+
 本地新增演示日程：页面选择设备标识、仓号、北京时间和英文事项后添加，设备的 `sync-snapshot` 返回该设备最多10条日程，空列表不再生成固定C03。可清除该设备的全部日程。此功能只用于屏幕显示演示，不会自动提醒或开仓。日程保存在 `OPEN_QUEUE_DIR` 下，使用Render临时文件系统时重启或重新部署可能丢失，持久性需要配置和验证；此说明不代表线上已更新。
 
 复刻 TheCoCare 后端 API 的 mock 服务器，用于 TheCoCare 正式后端被墙时测试 ESP32 HTTPS 链路。

@@ -17,6 +17,7 @@ const fs = require('node:fs');
 const express = require('express');
 const { OpenCommandQueue } = require('./open_queue');
 const { EventStore } = require('./event_store');
+const { installOtaRoutes } = require('./ota');
 const app = express();
 
 // 解析 JSON body
@@ -98,6 +99,12 @@ function handleOtp() {
 const queues = new Map();
 const defaultHardware = process.env.MOCK_HARDWARE_ID || 'TCC26-0069010';
 const queueDirectory = process.env.OPEN_QUEUE_DIR || path.join(__dirname, 'data');
+installOtaRoutes(app, {
+  directory: queueDirectory,
+  hardware: process.env.MOCK_OTA_HARDWARE_ID || defaultHardware,
+  adminKey: process.env.MOCK_OTA_ADMIN_KEY,
+  deviceKey: process.env.MOCK_OTA_DEVICE_KEY,
+});
 let eventStore;
 function scheduleFile(hardware) {
   return path.join(queueDirectory, hardware + '.schedule.json');

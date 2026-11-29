@@ -111,6 +111,21 @@
     <div class="out" id="scheduleList">读取日程中…</div>
   </section>
 
+  <section class="card">
+    <h2>ESP32 固件升级</h2>
+    <div class="id-row">
+      <div><label for="otaFile">主工程 thecocare_box.bin</label>
+        <input id="otaFile" type="file" accept=".bin"></div>
+      <div><label for="otaAdmin">OTA 管理密钥</label>
+        <input id="otaAdmin" type="password" autocomplete="off" maxlength="64"></div>
+    </div>
+    <div class="row">
+      <button class="tap" id="otaSend" type="button">下发升级</button>
+      <button class="tap clear" id="otaRefresh" type="button">刷新状态</button>
+    </div>
+    <div class="out" id="otaStatus" role="status">按上方设备标识下发。设备联网后领取固件。</div>
+  </section>
+
   <!-- B. 待领取指令状态 -->
   <section class="card">
     <h2>后端开仓队列</h2>
@@ -205,6 +220,41 @@
     if(!r.ok) throw j;
     return j;
   }
+
+  var otaBusy=false;
+  var otaStates={queued:'等待设备领取',in_progress:'设备正在升级',
+    succeeded:'升级成功',failed:'升级失败',expired:'升级指令已过期'};
+  async function otaRequest(send){
+    if(otaBusy) return;
+    var status=$('#otaStatus'), key=$('#otaAdmin').value.trim(), file=$('#otaFile').files[0];
+    if(!/^[0-9a-f]{64}$/.test(key)){
+      if(send) status.textContent='请输入 64 位小写十六进制 OTA 管理密钥';
+      return;
+    }
+    otaBusy=true;
+    $('#otaSend').disabled=true;
+    try{
+      var hw=selectedHardware();
+      if(send && (!file || !file.name.toLowerCase().endsWith('.bin')))
+        throw new Error('请选择主工程的 .bin 文件');
+      var headers={Authorization:'Bearer '+key,'X-OTA-Hardware':hw};
+      if(send) {headers['Content-Type']='application/octet-stream';status.textContent='正在上传固件…';}
+      var res=await fetch('/api/mock/ota',{method:send?'POST':'GET',headers:headers,
+        body:send?file:undefined,cache:'no-store'});
+      var data=await res.json().catch(function(){return {};});
+      if(!res.ok) throw new Error(data.error || (res.status===413?'固件超出分区容量':'升级请求失败（'+res.status+'）'));
+      if($('#hw').value.trim()===hw) status.textContent=data.job?
+        hw+' · '+(otaStates[data.job.status]||data.job.status):hw+' · 无升级指令';
+    }catch(e){status.textContent=e.message;}
+    finally{otaBusy=false;$('#otaSend').disabled=false;}
+  }
+  $('#otaSend').addEventListener('click',function(){otaRequest(true);});
+  $('#otaRefresh').addEventListener('click',function(){otaRequest(false);});
+  $('#hw').addEventListener('change',function(){
+    $('#otaStatus').textContent='已切换设备，点击刷新状态';
+    otaRequest(false);
+  });
+  setInterval(function(){if(!document.hidden&&$('#otaAdmin').value) otaRequest(false);},10000);
 
   var scheduleRequest = 0;
   async function refreshSchedule(){
