@@ -22,6 +22,18 @@ const app = express();
 // 解析 JSON body
 app.use(express.json());
 
+// 固定 OTA 测试地址，固件随部署版本提供。
+app.get('/ota/tcc_lab_b.bin', (req, res, next) => {
+  const firmware = path.join(__dirname, 'public', 'ota', 'tcc_lab_b.bin');
+  res.set('Cache-Control', 'no-store');
+  res.type('application/octet-stream');
+  res.sendFile(firmware, err => {
+    if (!err) return;
+    if (err.code === 'ENOENT') return res.status(404).type('text/plain').send('OTA test firmware has not been uploaded');
+    next(err);
+  });
+});
+
 // 静态托管演示控制台（同源，免 CORS）— public/index.html
 app.use(express.static(path.join(__dirname, 'public')));
 
